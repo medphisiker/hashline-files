@@ -1,0 +1,16 @@
+[project]
+name = "hashline-files"
+version = "0.1.1"
+description = "MCP Server for reliable file editing using the Hashline protocol"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "mcp>=1.26.0",
+]
+
+[project.scripts]
+hashline-files = "hashline_files:main"
+
+[build-system]
+requires = ["uv-build"]
+build-backend = "uv_build"
