@@ -2,6 +2,7 @@ import hashlib
 import os
 import sys
 import difflib
+import argparse
 from typing import List
 from mcp.server.models import InitializationOptions
 import mcp.types as types
@@ -63,14 +64,17 @@ def apply_edits(old_lines: List[str], edits: List[dict]) -> tuple[List[str], str
 
 server = Server("hashline-files")
 
+# Global mode variable
+SERVER_MODE = "cli"
+
 @server.list_tools()
 async def handle_list_tools() -> List[types.Tool]:
-    return [
+    tools = [
         types.Tool(
             name="read_file",
             description=(
                 "Read a file with Hashline tagging. Each line is prefixed with 'LINE:HASH|'. "
-                "IMPORTANT: You MUST use these hashes as anchors when calling edit_file or get_diff. "
+                "IMPORTANT: You MUST use these hashes as anchors when calling editing tools. "
                 "The hashes are whitespace-insensitive, ensuring stability against reformatting."
             ),
             inputSchema={
@@ -81,71 +85,81 @@ async def handle_list_tools() -> List[types.Tool]:
                 "required": ["path"],
             },
         ),
-        types.Tool(
-            name="get_diff",
-            description=(
-                "Generate a unified diff using Hashline anchors without modifying the file. "
-                "Useful for visualizing changes in IDE before applying them. "
-                "Requires anchors obtained from a previous read_file call."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path to the file"},
-                    "edits": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "op": {
-                                    "type": "string", 
-                                    "enum": ["set_line", "replace_lines", "insert_after"],
-                                    "description": "Operation type."
-                                },
-                                "anchor": {"type": "string", "description": "The 'LINE:HASH' anchor."},
-                                "end_anchor": {"type": "string", "description": "Required for 'replace_lines'."},
-                                "text": {"type": "string", "description": "New text content."},
-                            },
-                            "required": ["op", "anchor", "text"],
-                        },
-                    },
-                },
-                "required": ["path", "edits"],
-            },
-        ),
-        types.Tool(
-            name="edit_file",
-            description=(
-                "Edit a file using Hashline anchors and save changes to disk. "
-                "Returns a unified diff of the changes. "
-                "Use this for direct file modification (CLI mode)."
-            ),
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Path to the file"},
-                    "edits": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "op": {
-                                    "type": "string", 
-                                    "enum": ["set_line", "replace_lines", "insert_after"],
-                                    "description": "Operation type."
-                                },
-                                "anchor": {"type": "string", "description": "The 'LINE:HASH' anchor."},
-                                "end_anchor": {"type": "string", "description": "Required for 'replace_lines'."},
-                                "text": {"type": "string", "description": "New text content."},
-                            },
-                            "required": ["op", "anchor", "text"],
-                        },
-                    },
-                },
-                "required": ["path", "edits"],
-            },
-        ),
     ]
+
+    if SERVER_MODE == "ide":
+        tools.append(
+            types.Tool(
+                name="edit_file_with_user_feedback",
+                description=(
+                    "PROPOSE changes to a file. This tool DOES NOT modify the file on disk. "
+                    "It returns a unified diff that you MUST pass to the IDE's 'apply_diff' tool "
+                    "so the user can review and confirm changes. "
+                    "Use this for interactive pair programming in IDE."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Path to the file"},
+                        "edits": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string", 
+                                        "enum": ["set_line", "replace_lines", "insert_after"],
+                                        "description": "Operation type."
+                                    },
+                                    "anchor": {"type": "string", "description": "The 'LINE:HASH' anchor."},
+                                    "end_anchor": {"type": "string", "description": "Required for 'replace_lines'."},
+                                    "text": {"type": "string", "description": "New text content."},
+                                },
+                                "required": ["op", "anchor", "text"],
+                            },
+                        },
+                    },
+                    "required": ["path", "edits"],
+                },
+            )
+        )
+    else:  # cli mode
+        tools.append(
+            types.Tool(
+                name="edit_file",
+                description=(
+                    "DIRECTLY edit a file and save changes to disk. "
+                    "Use this ONLY in CLI/automated mode where user review is not possible. "
+                    "Returns a unified diff of the applied changes."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Path to the file"},
+                        "edits": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string", 
+                                        "enum": ["set_line", "replace_lines", "insert_after"],
+                                        "description": "Operation type."
+                                    },
+                                    "anchor": {"type": "string", "description": "The 'LINE:HASH' anchor."},
+                                    "end_anchor": {"type": "string", "description": "Required for 'replace_lines'."},
+                                    "text": {"type": "string", "description": "New text content."},
+                                },
+                                "required": ["op", "anchor", "text"],
+                            },
+                        },
+                    },
+                    "required": ["path", "edits"],
+                },
+            )
+        )
+    
+    return tools
 
 @server.call_tool()
 async def handle_call_tool(
@@ -169,7 +183,7 @@ async def handle_call_tool(
         except Exception as e:
             return [types.TextContent(type="text", text=f"Error: {str(e)}")]
 
-    elif name in ["edit_file", "get_diff"]:
+    elif name in ["edit_file", "edit_file_with_user_feedback"]:
         edits = arguments.get("edits", [])
         try:
             with open(full_path, "r", encoding="utf-8") as f:
@@ -181,16 +195,6 @@ async def handle_call_tool(
             if error:
                 return [types.TextContent(type="text", text=error)]
 
-            # Generate Diff
-            diff = difflib.unified_diff(
-                old_lines, 
-                new_lines, 
-                fromfile=path, 
-                tofile=path + " (modified)",
-                lineterm=""
-            )
-            diff_text = "\n".join(diff)
-
             if name == "edit_file":
                 new_content = "\n".join(new_lines)
                 if old_content.endswith("\n"):
@@ -198,9 +202,17 @@ async def handle_call_tool(
                 
                 with open(full_path, "w", encoding="utf-8") as f:
                     f.write(new_content)
-                return [types.TextContent(type="text", text=f"Success\n\n```diff\n{diff_text}\n```")]
+                return [types.TextContent(type="text", text="Success")]
             else:
-                # get_diff only returns the diff
+                # edit_file_with_user_feedback returns the diff for review
+                diff = difflib.unified_diff(
+                    old_lines,
+                    new_lines,
+                    fromfile=path,
+                    tofile=path + " (modified)",
+                    lineterm=""
+                )
+                diff_text = "\n".join(diff)
                 return [types.TextContent(type="text", text=diff_text)]
 
         except Exception as e:
@@ -215,7 +227,7 @@ async def run():
             write_stream,
             InitializationOptions(
                 server_name="hashline-files",
-                server_version="0.1.3",
+                server_version="0.1.1",
                 capabilities=server.get_capabilities(
                     notification_options=NotificationOptions(),
                     experimental_capabilities={},
@@ -224,6 +236,18 @@ async def run():
         )
 
 def main():
+    global SERVER_MODE
+    parser = argparse.ArgumentParser(description="Hashline Files MCP Server")
+    parser.add_argument(
+        "--mode", 
+        choices=["ide", "cli"],
+        default="cli",
+        help="Server mode: 'ide' (interactive) or 'cli' (direct write). Default is 'cli'."
+    )
+    # Ignore unknown args to be compatible with uvx/mcp hosts
+    args, _ = parser.parse_known_args()
+    SERVER_MODE = args.mode
+
     import asyncio
     asyncio.run(run())
 
